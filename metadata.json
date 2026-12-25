@@ -1,0 +1,6 @@
+{
+  "name": "School Accountant Operations Portal",
+  "description": "4-in-1 Mini ERP for Indian school accountants combining Transport & Fees, Staff Attendance & Payroll, Append-Only Ledger (Khata), and Private Document Vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
