@@ -60,6 +60,7 @@ export function parseSupportedFile(fileName: string): {
   const lower = fileName.trim().toLowerCase();
   if (lower.endsWith('.xlsx')) return { extension: '.xlsx', category: 'excel' };
   if (lower.endsWith('.xls')) return { extension: '.xls', category: 'excel' };
+  if (lower.endsWith('.csv')) return { extension: '.csv', category: 'excel' };
   if (lower.endsWith('.docx')) return { extension: '.docx', category: 'word' };
   if (lower.endsWith('.doc')) return { extension: '.doc', category: 'word' };
   if (lower.endsWith('.pdf')) return { extension: '.pdf', category: 'pdf' };
@@ -75,7 +76,7 @@ export function ensureExtension(name: string, ext: FileExtension): string {
   const lower = trimmed.toLowerCase();
   if (lower.endsWith(ext)) return trimmed;
   // Strip any mismatched trailing supported extension before appending canonical one
-  const stripped = trimmed.replace(/\.(xlsx|xls|docx|doc|pdf)$/i, '');
+  const stripped = trimmed.replace(/\.(xlsx|xls|csv|docx|doc|pdf)$/i, '');
   return `${stripped}${ext}`;
 }
 

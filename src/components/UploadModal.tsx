@@ -239,7 +239,7 @@ export function UploadModal({
                   Drag and drop your file here, or click to browse
                 </p>
                 <p className="mt-1 text-[12px] text-[#4A6582] dark:text-slate-400">
-                  Supports .xlsx, .xls, .docx, .doc, and .pdf (max 25 MB)
+                  Supports .xlsx, .xls, .csv, .docx, .doc, and .pdf (max 25 MB)
                 </p>
               </div>
             )}

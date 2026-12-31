@@ -3,6 +3,8 @@ import {
   Calendar,
   Check,
   ChevronDown,
+  Cloud,
+  CloudOff,
   FolderTree,
   Menu,
   Moon,
@@ -33,6 +35,10 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onOpenMobileMenu: () => void;
+  driveConnected?: boolean;
+  driveExpired?: boolean;
+  driveBusy?: boolean;
+  onDriveAction?: () => void;
 }
 
 export function TopBar({
@@ -47,6 +53,10 @@ export function TopBar({
   theme,
   onToggleTheme,
   onOpenMobileMenu,
+  driveConnected = false,
+  driveExpired = false,
+  driveBusy = false,
+  onDriveAction,
 }: TopBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -257,8 +267,53 @@ export function TopBar({
           </div>
         </div>
 
-        {/* Right: Theme Toggle + Sliding Tactile Pill RBAC Switcher */}
+        {/* Right: Drive Status Pill + Theme Toggle + Sliding Tactile Pill RBAC Switcher */}
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          {onDriveAction && (
+            <button
+              type="button"
+              disabled={driveBusy}
+              onClick={onDriveAction}
+              title={
+                driveConnected
+                  ? 'Google Drive Connected — click to view Drive settings or sync'
+                  : driveExpired
+                    ? 'Google Drive session expired — click to reconnect'
+                    : 'Connect Google Drive (OAuth 2.0)'
+              }
+              aria-label={
+                driveConnected
+                  ? 'Google Drive Connected'
+                  : driveExpired
+                    ? 'Reconnect Google Drive'
+                    : 'Connect Google Drive'
+              }
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold disabled:opacity-60 ${
+                driveConnected ? 'neu-chip-active' : 'neu-btn'
+              }`}
+            >
+              {driveConnected ? (
+                <Cloud className="h-3.5 w-3.5 shrink-0 text-[#007FFF]" aria-hidden="true" />
+              ) : (
+                <CloudOff
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    driveExpired ? 'text-[#F59E0B]' : 'text-[#4A6582] dark:text-slate-400'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="hidden md:inline">
+                {driveBusy
+                  ? 'Connecting...'
+                  : driveConnected
+                    ? 'Drive Connected'
+                    : driveExpired
+                      ? 'Reconnect Drive'
+                      : 'Connect Drive'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}

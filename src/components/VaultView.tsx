@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -42,6 +43,7 @@ interface VaultViewProps {
   onViewDetails: (doc: VaultDocument) => void;
   onDownload: (doc: VaultDocument) => void;
   onEditOnline: (doc: VaultDocument) => void;
+  onRename?: (doc: VaultDocument) => void;
   onUpdateVersion: (doc: VaultDocument) => void;
   onViewHistory: (doc: VaultDocument) => void;
   onMoveToBin: (doc: VaultDocument) => void;
@@ -62,6 +64,7 @@ export function VaultView({
   onViewDetails,
   onDownload,
   onEditOnline,
+  onRename,
   onUpdateVersion,
   onViewHistory,
   onMoveToBin,
@@ -423,7 +426,8 @@ export function VaultView({
               </thead>
               <tbody className="divide-y divide-[#D6E4F0]/60 text-[13px] dark:divide-[#23324D]/70">
                 {filteredDocs.map((doc) => {
-                  const canEditOnline = doc.fileCategory !== 'pdf';
+                  const canEditOnline =
+                    doc.fileCategory !== 'pdf' || Boolean(doc.isGoogleDriveGis && doc.driveFileId);
                   const displayDate = doc.lastUpdatedAt || doc.uploadedAt;
                   return (
                     <tr
@@ -507,12 +511,20 @@ export function VaultView({
                               title={
                                 doc.fileCategory === 'excel'
                                   ? 'Edit Online in Google Sheets'
-                                  : 'Edit Online in Google Docs'
+                                  : doc.fileCategory === 'word'
+                                    ? 'Edit Online in Google Docs'
+                                    : 'Preview PDF in App'
                               }
-                              aria-label={`Edit ${doc.displayName} online`}
+                              aria-label={
+                                doc.fileCategory === 'pdf'
+                                  ? `Preview ${doc.displayName}`
+                                  : `Edit ${doc.displayName} online`
+                              }
                             >
                               <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#007FFF]" />
-                              <span className="hidden xl:inline">Edit Online</span>
+                              <span className="hidden xl:inline">
+                                {doc.fileCategory === 'pdf' ? 'Preview' : 'Edit Online'}
+                              </span>
                             </button>
                           )}
                           <button
@@ -525,6 +537,17 @@ export function VaultView({
                             <RefreshCw className="h-3.5 w-3.5 shrink-0 text-[#007FFF]" />
                             <span className="hidden xl:inline">Update Version</span>
                           </button>
+                          {onRename && (
+                            <button
+                              type="button"
+                              onClick={() => onRename(doc)}
+                              className="neu-btn inline-flex h-8 w-8 items-center justify-center"
+                              title="Rename file"
+                              aria-label={`Rename ${doc.displayName}`}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onViewDetails(doc)}
@@ -567,7 +590,8 @@ export function VaultView({
         /* Soft 3D Neumorphic Grid View */
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {filteredDocs.map((doc) => {
-            const canEditOnline = doc.fileCategory !== 'pdf';
+            const canEditOnline =
+              doc.fileCategory !== 'pdf' || Boolean(doc.isGoogleDriveGis && doc.driveFileId);
             const displayDate = doc.lastUpdatedAt || doc.uploadedAt;
             return (
               <div
@@ -625,7 +649,7 @@ export function VaultView({
                         className="neu-btn inline-flex h-8 flex-1 items-center justify-center gap-1.5 whitespace-nowrap px-3 text-[12px] font-semibold"
                       >
                         <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#007FFF]" />
-                        Edit Online
+                        {doc.fileCategory === 'pdf' ? 'Preview' : 'Edit Online'}
                       </button>
                     )}
                     <button
@@ -644,6 +668,17 @@ export function VaultView({
                       {formatDateIN(displayDate)}
                     </div>
                     <div className="flex items-center gap-1.5">
+                      {onRename && (
+                        <button
+                          type="button"
+                          onClick={() => onRename(doc)}
+                          className="neu-btn inline-flex h-8 w-8 items-center justify-center"
+                          title="Rename file"
+                          aria-label={`Rename ${doc.displayName}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onViewDetails(doc)}

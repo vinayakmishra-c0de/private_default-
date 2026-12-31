@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Download, ExternalLink, Lock, RefreshCw, Trash2, X } from 'lucide-react';
+import { Download, ExternalLink, Lock, Pencil, RefreshCw, Trash2, X } from 'lucide-react';
 import type { UserRole, VaultDocument } from '../types/vault';
 import {
   formatDateTimeIN,
@@ -14,6 +14,7 @@ interface DocumentDetailsDrawerProps {
   onClose: () => void;
   onDownload: (doc: VaultDocument) => void;
   onEditOnline: (doc: VaultDocument) => void;
+  onRename?: (doc: VaultDocument) => void;
   onUpdateVersion: (doc: VaultDocument) => void;
   onViewHistory: (doc: VaultDocument) => void;
   onMoveToBin: (doc: VaultDocument) => void;
@@ -25,6 +26,7 @@ export function DocumentDetailsDrawer({
   onClose,
   onDownload,
   onEditOnline,
+  onRename,
   onUpdateVersion,
   onViewHistory,
   onMoveToBin,
@@ -41,7 +43,7 @@ export function DocumentDetailsDrawer({
   if (!doc) return null;
 
   const isAdmin = activeRole === 'admin';
-  const canEditOnline = doc.fileCategory !== 'pdf';
+  const canEditOnline = doc.fileCategory !== 'pdf' || Boolean(doc.isGoogleDriveGis && doc.driveFileId);
 
   return (
     <div
@@ -183,7 +185,7 @@ export function DocumentDetailsDrawer({
                 className="neu-btn flex h-9 items-center justify-center gap-1.5 text-[12px] font-semibold"
               >
                 <ExternalLink className="h-3.5 w-3.5 text-[#007FFF]" />
-                Edit Online
+                {doc.fileCategory === 'pdf' ? 'Preview PDF' : 'Edit Online'}
               </button>
             )}
             <button
@@ -198,6 +200,20 @@ export function DocumentDetailsDrawer({
               Update Version
             </button>
           </div>
+
+          {onRename && (
+            <button
+              type="button"
+              onClick={() => {
+                onRename(doc);
+                onClose();
+              }}
+              className="neu-btn flex h-9 w-full items-center justify-center gap-2 text-[12px] font-semibold"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[#007FFF]" />
+              Rename File
+            </button>
+          )}
 
           {isAdmin ? (
             <button

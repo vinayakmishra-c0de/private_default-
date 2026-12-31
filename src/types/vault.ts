@@ -11,13 +11,14 @@ export type Department =
 
 export type FileCategory = 'excel' | 'word' | 'pdf';
 
-export type FileExtension = '.xlsx' | '.xls' | '.docx' | '.doc' | '.pdf';
+export type FileExtension = '.xlsx' | '.xls' | '.csv' | '.docx' | '.doc' | '.pdf';
 
 export type NavTab = 'vault' | 'audit' | 'bin' | 'settings';
 
 export type AuditAction =
   | 'Uploaded'
   | 'Downloaded'
+  | 'Renamed'
   | 'Moved to Bin'
   | 'Restored'
   | 'Permanently Deleted'
@@ -53,6 +54,10 @@ export interface VaultDocument {
   accessLevel: 'Private (Restricted Access)';
   storageProvider: StorageProvider;
   webViewLink?: string;
+  driveFileId?: string;
+  mimeType?: string;
+  folderId?: string;
+  isGoogleDriveGis?: boolean;
   version: number;
   versionHistory?: VersionHistoryEntry[];
   isDeleted: boolean;
@@ -138,10 +143,10 @@ export const ROLE_PROFILES: Record<UserRole, RoleProfile> = {
   },
 };
 
-export const ALLOWED_EXTENSIONS: FileExtension[] = ['.xlsx', '.xls', '.docx', '.doc', '.pdf'];
+export const ALLOWED_EXTENSIONS: FileExtension[] = ['.xlsx', '.xls', '.csv', '.docx', '.doc', '.pdf'];
 
 export const CATEGORY_EXTENSIONS: Record<FileCategory, FileExtension[]> = {
-  excel: ['.xlsx', '.xls'],
+  excel: ['.xlsx', '.xls', '.csv'],
   word: ['.docx', '.doc'],
   pdf: ['.pdf'],
 };

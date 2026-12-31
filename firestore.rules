@@ -1,0 +1,189 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'vinayakmishra923@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    // --- Validation Blueprints (Synced verbatim with firebase-blueprint.json) ---
+    function isValidVaultFile(data) {
+      let requiredKeys = [
+        'driveFileId',
+        'name',
+        'fileType',
+        'mimeType',
+        'size',
+        'folderId',
+        'trashed',
+        'ownerId',
+        'uploadedAt',
+        'updatedAt'
+      ];
+      let allowedKeys = [
+        'driveFileId',
+        'name',
+        'fileType',
+        'mimeType',
+        'size',
+        'folderId',
+        'webViewLink',
+        'session',
+        'department',
+        'remarks',
+        'uploadedBy',
+        'uploadedByRole',
+        'version',
+        'trashed',
+        'ownerId',
+        'uploadedAt',
+        'updatedAt'
+      ];
+      return data.keys().hasAll(requiredKeys) &&
+        data.keys().hasOnly(allowedKeys) &&
+        isValidId(data.driveFileId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 255 &&
+        data.fileType in ['excel', 'word', 'pdf'] &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 128 &&
+        data.size is number && data.size >= 0 && data.size <= 1073741824 &&
+        isValidId(data.folderId) &&
+        data.trashed is bool &&
+        isValidId(data.ownerId) &&
+        data.uploadedAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'webViewLink', 512) &&
+        (!('session' in data) || data.session in ['2026-27', '2025-26', '2024-25']) &&
+        isOptionalString(data, 'department', 64) &&
+        isOptionalString(data, 'remarks', 500) &&
+        isOptionalString(data, 'uploadedBy', 120) &&
+        (!('uploadedByRole' in data) || data.uploadedByRole in ['admin', 'staff']) &&
+        isOptionalNumber(data, 'version', 1, 10000);
+    }
+
+    function isValidDriveConfig(data) {
+      let requiredKeys = ['vaultFolderId', 'folderName', 'ownerId', 'updatedAt'];
+      return data.keys().hasAll(requiredKeys) &&
+        data.keys().hasOnly(requiredKeys) &&
+        isValidId(data.vaultFolderId) &&
+        data.folderName is string && data.folderName.size() >= 1 && data.folderName.size() <= 120 &&
+        isValidId(data.ownerId) &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /files/{fileId} ---
+    match /files/{fileId} {
+      allow get: if isSignedIn() && isValidId(fileId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(fileId) &&
+        isValidVaultFile(incoming()) &&
+        incoming().driveFileId == fileId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().uploadedAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(fileId) &&
+        isValidVaultFile(incoming()) &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().driveFileId == existing().driveFileId &&
+        incoming().folderId == existing().folderId &&
+        incoming().uploadedAt == existing().uploadedAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action: Rename file
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          // Action: Trash or restore file
+          incoming().diff(existing()).affectedKeys().hasOnly(['trashed', 'updatedAt']) ||
+          // Action: Touch after online edit
+          incoming().diff(existing()).affectedKeys().hasOnly(['updatedAt']) ||
+          // Action: Sync metadata / version update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'mimeType',
+            'size',
+            'webViewLink',
+            'session',
+            'department',
+            'remarks',
+            'version',
+            'trashed',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerified() &&
+        isValidId(fileId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Collection: /settings/{settingId} ---
+    match /settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(settingId) &&
+        isValidDriveConfig(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(settingId) &&
+        isValidDriveConfig(incoming()) &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['vaultFolderId', 'folderName', 'updatedAt']);
+
+      allow delete: if isVerified() &&
+        isValidId(settingId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // --- Read-only admins marker (managed only out-of-band) ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+  }
+}

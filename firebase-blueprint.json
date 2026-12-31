@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "VaultFile": {
+      "title": "VaultFile",
+      "description": "Metadata record for a document stored in Google Drive (My Document Vault). No raw binaries or base64 content are stored.",
+      "type": "object",
+      "properties": {
+        "driveFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Google Drive file identifier"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Display filename in Drive and Vault"
+        },
+        "fileType": {
+          "type": "string",
+          "enum": ["excel", "word", "pdf"],
+          "description": "Normalized document category"
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Google Drive MIME type"
+        },
+        "size": {
+          "type": "number",
+          "description": "File size in bytes"
+        },
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent Google Drive vault folder ID"
+        },
+        "webViewLink": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Google Drive view URL"
+        },
+        "session": {
+          "type": "string",
+          "enum": ["2026-27", "2025-26", "2024-25"],
+          "description": "Academic session tag"
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "School department category"
+        },
+        "remarks": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional note or remarks"
+        },
+        "uploadedBy": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Uploader display name"
+        },
+        "uploadedByRole": {
+          "type": "string",
+          "enum": ["admin", "staff"],
+          "description": "Vault RBAC role label at upload time"
+        },
+        "version": {
+          "type": "number",
+          "description": "Document version number"
+        },
+        "trashed": {
+          "type": "boolean",
+          "description": "Whether the file is moved to Trash / Recycle Bin"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "uploadedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when uploaded"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated"
+        }
+      },
+      "required": [
+        "driveFileId",
+        "name",
+        "fileType",
+        "mimeType",
+        "size",
+        "folderId",
+        "trashed",
+        "ownerId",
+        "uploadedAt",
+        "updatedAt"
+      ]
+    },
+    "DriveConfig": {
+      "title": "DriveConfig",
+      "description": "Cached Google Drive vault folder configuration.",
+      "type": "object",
+      "properties": {
+        "vaultFolderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Cached Google Drive folder ID for My Document Vault"
+        },
+        "folderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Dedicated Drive folder name"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when updated"
+        }
+      },
+      "required": ["vaultFolderId", "folderName", "ownerId", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/files/{fileId}": {
+      "schema": { "$ref": "#/entities/VaultFile" },
+      "description": "Private metadata mirror for files stored in Google Drive (My Document Vault)."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DriveConfig" },
+      "description": "Configuration documents including driveConfig storing cached vaultFolderId."
+    }
+  }
+}

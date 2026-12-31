@@ -46,6 +46,38 @@ import { UpdateVersionModal } from './components/UpdateVersionModal';
 import { VersionHistoryModal } from './components/VersionHistoryModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { VaultSecurityGate } from './components/VaultSecurityGate';
+import { DocumentEditorModal } from './components/DocumentEditorModal';
+import { RenameModal } from './components/RenameModal';
+import {
+  connectGoogleDrive,
+  disconnectDrive,
+  downloadDriveFile,
+  DriveAuthExpiredError,
+  getDriveAuthState,
+  getOrCreateVaultFolder,
+  initDriveAuth,
+  listVaultDriveFiles,
+  permanentlyDeleteDriveFile,
+  renameDriveFile,
+  restoreDriveFile,
+  trashDriveFile,
+  uploadFileToDrive,
+  type DriveAuthState,
+} from './services/googleDrive';
+import {
+  deleteDriveFileMetadata,
+  getCachedVaultFolderIdFromFirestore,
+  saveCachedVaultFolderIdToFirestore,
+  setDriveFileTrashedMetadata,
+  touchDriveFileUpdatedAt,
+  updateDriveFileNameMetadata,
+  upsertDriveFileMetadata,
+} from './services/driveMetadataSync';
+import {
+  signInWithGoogleForCloudSync,
+  signOutCloudSync,
+  subscribeFirebaseUser,
+} from './firebase';
 
 interface ToastState {
   id: number;
@@ -85,6 +117,31 @@ export default function App() {
   const [historyDocId, setHistoryDocId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmActionState>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Client-side Google Drive GIS OAuth state (strictly decoupled from local lock screen)
+  const [driveAuth, setDriveAuth] = useState<DriveAuthState>(() => getDriveAuthState());
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+  const [editorDocId, setEditorDocId] = useState<string | null>(null);
+  const [renameDocId, setRenameDocId] = useState<string | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
+
+  // Optional Firebase Auth state for Firestore metadata sync
+  const [firebaseUserEmail, setFirebaseUserEmail] = useState<string | null>(null);
+  const [firebaseAuthBusy, setFirebaseAuthBusy] = useState(false);
+
+  useEffect(() => {
+    const unsubscribeDrive = initDriveAuth((state) => {
+      setDriveAuth(state);
+    });
+    const unsubscribeFirebase = subscribeFirebaseUser((user) => {
+      setFirebaseUserEmail(user?.email ?? null);
+    });
+    return () => {
+      unsubscribeDrive();
+      unsubscribeFirebase();
+    };
+  }, []);
 
   useEffect(() => {
     saveDocuments(documents);
@@ -178,6 +235,199 @@ export default function App() {
     [documents, historyDocId]
   );
 
+  const editorDoc = useMemo(
+    () => documents.find((d) => d.id === editorDocId && !d.isDeleted) ?? null,
+    [documents, editorDocId]
+  );
+
+  const renameDoc = useMemo(
+    () => documents.find((d) => d.id === renameDocId && !d.isDeleted) ?? null,
+    [documents, renameDocId]
+  );
+
+  const handleDriveAuthExpired = useCallback(
+    (message: string) => {
+      setDriveAuth(getDriveAuthState());
+      showToast('error', message);
+    },
+    [showToast]
+  );
+
+  const handleConnectDrive = useCallback(async () => {
+    setDriveBusy(true);
+    try {
+      await connectGoogleDrive();
+      setDriveAuth(getDriveAuthState());
+      showToast('success', 'Connected to Google Drive (My Document Vault).');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Unable to connect Google Drive.'
+      );
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [showToast]);
+
+  const handleDisconnectDrive = useCallback(() => {
+    disconnectDrive();
+    setDriveAuth(getDriveAuthState());
+    setEditorDocId(null);
+    showToast('success', 'Disconnected Google Drive session.');
+  }, [showToast]);
+
+  const handleSyncDriveVault = useCallback(async () => {
+    if (!driveAuth.connected) {
+      showToast('error', 'Connect Google Drive first to sync your vault.');
+      return;
+    }
+    setIsSyncingDrive(true);
+    try {
+      const folderId = await getOrCreateVaultFolder({
+        loadCachedFolderId: getCachedVaultFolderIdFromFirestore,
+        saveCachedFolderId: saveCachedVaultFolderIdToFirestore,
+      });
+      const remoteFiles = await listVaultDriveFiles(folderId);
+      const profile = ROLE_PROFILES[activeRole];
+
+      setDocuments((prev) => {
+        const byDriveId = new Map<string, VaultDocument>();
+        prev.forEach((item) => {
+          if (item.driveFileId) byDriveId.set(item.driveFileId, item);
+        });
+
+        const next = prev.map((existingItem) => {
+          if (!existingItem.driveFileId) return existingItem;
+          const match = remoteFiles.find((rf) => rf.id === existingItem.driveFileId);
+          if (!match) return existingItem;
+          return {
+            ...existingItem,
+            displayName: match.name,
+            sizeBytes: match.size || existingItem.sizeBytes,
+            mimeType: match.mimeType,
+            webViewLink: match.webViewLink,
+            lastUpdatedAt: match.modifiedTime,
+            isDeleted: Boolean(match.trashed),
+          };
+        });
+
+        const added: VaultDocument[] = [];
+        for (const rf of remoteFiles) {
+          if (byDriveId.has(rf.id)) continue;
+          const ext =
+            rf.fileType === 'excel'
+              ? '.xlsx'
+              : rf.fileType === 'word'
+                ? '.docx'
+                : '.pdf';
+          added.push({
+            id: generateId('doc'),
+            fileId: rf.id,
+            driveFileId: rf.id,
+            mimeType: rf.mimeType,
+            folderId,
+            isGoogleDriveGis: true,
+            displayName: rf.name,
+            originalFileName: rf.name,
+            extension: ext,
+            fileCategory: rf.fileType,
+            session: '2026-27',
+            department: 'Accounts & Fees',
+            sizeBytes: rf.size,
+            uploadedAt: rf.modifiedTime,
+            uploadedBy: profile.personName,
+            uploadedByRole: activeRole,
+            remarks: 'Synced from Google Drive',
+            accessLevel: 'Private (Restricted Access)',
+            storageProvider: 'google-drive',
+            webViewLink: rf.webViewLink,
+            version: 1,
+            versionHistory: [
+              {
+                version: 1,
+                updatedAt: rf.modifiedTime,
+                updatedBy: profile.personName,
+                updatedByRole: activeRole,
+                note: 'Synced from Google Drive',
+                sizeBytes: rf.size,
+              },
+            ],
+            isDeleted: Boolean(rf.trashed),
+          });
+        }
+
+        return [...added, ...next];
+      });
+
+      // Mirror metadata to Firestore (no binaries) when signed in to cloud sync
+      await Promise.all(
+        remoteFiles.map((rf) =>
+          upsertDriveFileMetadata({
+            driveFileId: rf.id,
+            name: rf.name,
+            fileType: rf.fileType,
+            mimeType: rf.mimeType,
+            size: rf.size,
+            folderId,
+            webViewLink: rf.webViewLink,
+            trashed: Boolean(rf.trashed),
+          }).catch(() => {})
+        )
+      );
+
+      showToast(
+        'success',
+        `Synced ${remoteFiles.length} file${remoteFiles.length === 1 ? '' : 's'} from Google Drive.`
+      );
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+      } else {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to sync with Google Drive.'
+        );
+      }
+    } finally {
+      setIsSyncingDrive(false);
+    }
+  }, [activeRole, driveAuth.connected, handleDriveAuthExpired, showToast]);
+
+  const handleSignInCloudSync = useCallback(async () => {
+    setFirebaseAuthBusy(true);
+    try {
+      const user = await signInWithGoogleForCloudSync();
+      setFirebaseUserEmail(user.email ?? 'Signed in');
+      showToast('success', 'Cloud Firestore metadata sync enabled.');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Cloud sync sign-in was cancelled.'
+      );
+    } finally {
+      setFirebaseAuthBusy(false);
+    }
+  }, [showToast]);
+
+  const handleSignOutCloudSync = useCallback(async () => {
+    setFirebaseAuthBusy(true);
+    try {
+      await signOutCloudSync();
+      setFirebaseUserEmail(null);
+      showToast('success', 'Signed out of Cloud Firestore sync.');
+    } finally {
+      setFirebaseAuthBusy(false);
+    }
+  }, [showToast]);
+
+  const handleTopBarDriveAction = useCallback(() => {
+    if (driveAuth.connected || !driveAuth.configured) {
+      setActiveTab('settings');
+      return;
+    }
+    void handleConnectDrive();
+  }, [driveAuth.configured, driveAuth.connected, handleConnectDrive]);
+
   const handleRoleChange = (role: UserRole) => {
     setActiveRole(role);
     showToast(
@@ -195,6 +445,80 @@ export default function App() {
     setIsUploading(true);
     const profile = ROLE_PROFILES[activeRole];
     try {
+      if (driveAuth.connected) {
+        const driveRes = await uploadFileToDrive(payload.file, {
+          displayName: payload.displayName,
+          loadCachedFolderId: getCachedVaultFolderIdFromFirestore,
+          saveCachedFolderId: saveCachedVaultFolderIdToFirestore,
+        });
+
+        // Drive succeeded first; now mirror metadata to Firestore (if signed in)
+        await upsertDriveFileMetadata({
+          driveFileId: driveRes.id,
+          name: driveRes.name,
+          fileType: driveRes.fileType,
+          mimeType: driveRes.mimeType,
+          size: driveRes.size,
+          folderId: driveRes.folderId || '',
+          webViewLink: driveRes.webViewLink,
+          session: payload.session,
+          department: payload.department,
+          remarks: payload.remarks,
+          uploadedBy: profile.personName,
+          uploadedByRole: activeRole,
+          version: 1,
+          trashed: false,
+        }).catch(() => {});
+
+        const newDoc: VaultDocument = {
+          id: generateId('doc'),
+          fileId: driveRes.id,
+          driveFileId: driveRes.id,
+          mimeType: driveRes.mimeType,
+          folderId: driveRes.folderId,
+          isGoogleDriveGis: true,
+          displayName: driveRes.name,
+          originalFileName: payload.file.name,
+          extension: payload.extension,
+          fileCategory: driveRes.fileType,
+          session: payload.session,
+          department: payload.department,
+          sizeBytes: driveRes.size,
+          uploadedAt: driveRes.modifiedTime,
+          uploadedBy: profile.personName,
+          uploadedByRole: activeRole,
+          remarks: payload.remarks,
+          accessLevel: 'Private (Restricted Access)',
+          storageProvider: 'google-drive',
+          webViewLink: driveRes.webViewLink,
+          version: 1,
+          versionHistory: [
+            {
+              version: 1,
+              updatedAt: driveRes.modifiedTime,
+              updatedBy: profile.personName,
+              updatedByRole: activeRole,
+              note: payload.remarks || 'Initial Google Drive upload',
+              sizeBytes: driveRes.size,
+            },
+          ],
+          isDeleted: false,
+        };
+
+        setDocuments((prev) => [newDoc, ...prev]);
+        appendAudit(
+          'Uploaded',
+          newDoc,
+          payload.remarks
+            ? `Google Drive (My Document Vault) · ${payload.remarks}`
+            : 'Uploaded to Google Drive (My Document Vault)'
+        );
+        setUploadOpen(false);
+        setActiveTab('vault');
+        showToast('success', `Uploaded “${newDoc.displayName}” to Google Drive.`);
+        return;
+      }
+
       const res = await uploadFile(payload.file, {
         displayName: payload.displayName,
         session: payload.session,
@@ -244,6 +568,11 @@ export default function App() {
       setUploadOpen(false);
       setActiveTab('vault');
       showToast('success', `Uploaded “${newDoc.displayName}” privately.`);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+      }
+      throw err;
     } finally {
       setIsUploading(false);
     }
@@ -251,10 +580,22 @@ export default function App() {
 
   const handleDownload = async (doc: VaultDocument) => {
     try {
-      await downloadPrivateFile(doc.fileId, doc.displayName, doc);
+      if (doc.isGoogleDriveGis && doc.driveFileId) {
+        await downloadDriveFile(
+          doc.driveFileId,
+          doc.displayName,
+          doc.mimeType || 'application/octet-stream'
+        );
+      } else {
+        await downloadPrivateFile(doc.fileId, doc.displayName, doc);
+      }
       appendAudit('Downloaded', doc, 'Private download via vault');
       showToast('success', `Downloaded “${doc.displayName}”.`);
     } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+        return;
+      }
       showToast(
         'error',
         err instanceof Error ? err.message : 'Unable to download file.'
@@ -263,6 +604,18 @@ export default function App() {
   };
 
   const handleEditOnline = (doc: VaultDocument) => {
+    if (doc.isGoogleDriveGis && doc.driveFileId) {
+      const editorName =
+        doc.fileCategory === 'excel'
+          ? 'Google Sheets'
+          : doc.fileCategory === 'word'
+            ? 'Google Docs'
+            : 'PDF Preview';
+      appendAudit('Opened for Online Edit', doc, `Opened in-app ${editorName} viewer`);
+      setEditorDocId(doc.id);
+      return;
+    }
+
     if (doc.fileCategory === 'pdf') return;
     const editorName = doc.fileCategory === 'excel' ? 'Google Sheets' : 'Google Docs';
     appendAudit(
@@ -289,6 +642,56 @@ export default function App() {
     }
 
     setEditOnlineDocId(doc.id);
+  };
+
+  const handleCloseEditorModal = useCallback(() => {
+    const active = editorDoc;
+    setEditorDocId(null);
+    if (active?.isGoogleDriveGis && active.driveFileId && active.fileCategory !== 'pdf') {
+      void touchDriveFileUpdatedAt(active.driveFileId);
+    }
+  }, [editorDoc]);
+
+  const handleRenameSubmit = async (doc: VaultDocument, newName: string) => {
+    setIsRenaming(true);
+    try {
+      if (doc.isGoogleDriveGis && doc.driveFileId) {
+        const updated = await renameDriveFile(doc.driveFileId, newName);
+        await updateDriveFileNameMetadata(doc.driveFileId, updated.name).catch(() => {});
+        setDocuments((prev) =>
+          prev.map((item) =>
+            item.id === doc.id
+              ? {
+                  ...item,
+                  displayName: updated.name,
+                  lastUpdatedAt: updated.modifiedTime,
+                  webViewLink: updated.webViewLink ?? item.webViewLink,
+                }
+              : item
+          )
+        );
+        appendAudit('Renamed', { ...doc, displayName: updated.name }, `Renamed from “${doc.displayName}”`);
+        showToast('success', `Renamed to “${updated.name}” in Google Drive.`);
+      } else {
+        setDocuments((prev) =>
+          prev.map((item) =>
+            item.id === doc.id
+              ? { ...item, displayName: newName, lastUpdatedAt: new Date().toISOString() }
+              : item
+          )
+        );
+        appendAudit('Renamed', { ...doc, displayName: newName }, `Renamed from “${doc.displayName}”`);
+        showToast('success', `Renamed to “${newName}”.`);
+      }
+      setRenameDocId(null);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+      }
+      throw err;
+    } finally {
+      setIsRenaming(false);
+    }
   };
 
   const handleReplaceVersionSubmit = async (
@@ -357,47 +760,77 @@ export default function App() {
     }
   };
 
-  const handleMoveToBin = (doc: VaultDocument) => {
+  const handleMoveToBin = async (doc: VaultDocument) => {
     if (activeRole !== 'admin') {
       showToast('error', 'Only Admin accounts can delete files.');
       return;
     }
-    const profile = ROLE_PROFILES[activeRole];
-    setDocuments((prev) =>
-      prev.map((item) =>
-        item.id === doc.id
-          ? {
-              ...item,
-              isDeleted: true,
-              deletedAt: new Date().toISOString(),
-              deletedBy: profile.personName,
-            }
-          : item
-      )
-    );
-    appendAudit('Moved to Bin', doc, '30-day soft delete recovery enabled');
-    showToast('success', `Moved “${doc.displayName}” to Recycle Bin.`);
+    try {
+      if (doc.isGoogleDriveGis && doc.driveFileId) {
+        await trashDriveFile(doc.driveFileId);
+        await setDriveFileTrashedMetadata(doc.driveFileId, true).catch(() => {});
+      }
+      const profile = ROLE_PROFILES[activeRole];
+      setDocuments((prev) =>
+        prev.map((item) =>
+          item.id === doc.id
+            ? {
+                ...item,
+                isDeleted: true,
+                deletedAt: new Date().toISOString(),
+                deletedBy: profile.personName,
+              }
+            : item
+        )
+      );
+      appendAudit('Moved to Bin', doc, '30-day soft delete recovery enabled');
+      showToast('success', `Moved “${doc.displayName}” to Recycle Bin.`);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+      } else {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to move file to Recycle Bin.'
+        );
+      }
+    }
   };
 
-  const handleRestore = (doc: VaultDocument) => {
+  const handleRestore = async (doc: VaultDocument) => {
     if (activeRole !== 'admin') {
       showToast('error', 'Only Admin accounts can restore files.');
       return;
     }
-    setDocuments((prev) =>
-      prev.map((item) =>
-        item.id === doc.id
-          ? {
-              ...item,
-              isDeleted: false,
-              deletedAt: undefined,
-              deletedBy: undefined,
-            }
-          : item
-      )
-    );
-    appendAudit('Restored', doc, 'Restored from Recycle Bin to All Documents');
-    showToast('success', `Restored “${doc.displayName}” to vault.`);
+    try {
+      if (doc.isGoogleDriveGis && doc.driveFileId) {
+        await restoreDriveFile(doc.driveFileId);
+        await setDriveFileTrashedMetadata(doc.driveFileId, false).catch(() => {});
+      }
+      setDocuments((prev) =>
+        prev.map((item) =>
+          item.id === doc.id
+            ? {
+                ...item,
+                isDeleted: false,
+                deletedAt: undefined,
+                deletedBy: undefined,
+              }
+            : item
+        )
+      );
+      appendAudit('Restored', doc, 'Restored from Recycle Bin to All Documents');
+      showToast('success', `Restored “${doc.displayName}” to vault.`);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        handleDriveAuthExpired(err.message);
+      } else {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Unable to restore file.'
+        );
+      }
+    }
   };
 
   const handleConfirmAction = async () => {
@@ -408,22 +841,56 @@ export default function App() {
         setConfirmState(null);
         return;
       }
-      await removeLocalBlob(target.fileId);
-      setDocuments((prev) => prev.filter((item) => item.id !== target.id));
-      appendAudit('Permanently Deleted', target, 'Removed permanently from Recycle Bin');
-      showToast('success', `Permanently deleted “${target.displayName}”.`);
+      try {
+        if (target.isGoogleDriveGis && target.driveFileId) {
+          await permanentlyDeleteDriveFile(target.driveFileId);
+          await deleteDriveFileMetadata(target.driveFileId).catch(() => {});
+        } else {
+          await removeLocalBlob(target.fileId);
+        }
+        setDocuments((prev) => prev.filter((item) => item.id !== target.id));
+        appendAudit('Permanently Deleted', target, 'Removed permanently from Recycle Bin');
+        showToast('success', `Permanently deleted “${target.displayName}”.`);
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          handleDriveAuthExpired(err.message);
+        } else {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Unable to delete file permanently.'
+          );
+        }
+      }
     } else if (confirmState.kind === 'empty-bin') {
       if (activeRole !== 'admin') {
         setConfirmState(null);
         return;
       }
       const binItems = documents.filter((d) => d.isDeleted);
-      await Promise.all(binItems.map((item) => removeLocalBlob(item.fileId)));
-      setDocuments((prev) => prev.filter((item) => !item.isDeleted));
-      binItems.forEach((item) =>
-        appendAudit('Permanently Deleted', item, 'Recycle Bin emptied by Admin')
-      );
-      showToast('success', `Emptied Recycle Bin (${binItems.length} file${binItems.length === 1 ? '' : 's'}).`);
+      try {
+        for (const item of binItems) {
+          if (item.isGoogleDriveGis && item.driveFileId) {
+            await permanentlyDeleteDriveFile(item.driveFileId);
+            await deleteDriveFileMetadata(item.driveFileId).catch(() => {});
+          } else {
+            await removeLocalBlob(item.fileId);
+          }
+        }
+        setDocuments((prev) => prev.filter((item) => !item.isDeleted));
+        binItems.forEach((item) =>
+          appendAudit('Permanently Deleted', item, 'Recycle Bin emptied by Admin')
+        );
+        showToast('success', `Emptied Recycle Bin (${binItems.length} file${binItems.length === 1 ? '' : 's'}).`);
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          handleDriveAuthExpired(err.message);
+        } else {
+          showToast(
+            'error',
+            err instanceof Error ? err.message : 'Unable to empty Recycle Bin.'
+          );
+        }
+      }
     } else if (confirmState.kind === 'reset-demo') {
       const restored = resetVaultToSeed();
       setDocuments(restored.documents);
@@ -524,6 +991,10 @@ export default function App() {
           theme={theme}
           onToggleTheme={handleToggleTheme}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          driveConnected={driveAuth.connected}
+          driveExpired={driveAuth.expired}
+          driveBusy={driveBusy}
+          onDriveAction={handleTopBarDriveAction}
         />
 
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -536,11 +1007,12 @@ export default function App() {
               departmentFilter={departmentFilter}
               onDepartmentFilterChange={setDepartmentFilter}
               activeRole={activeRole}
-              storageMode={storageMode}
+              storageMode={driveAuth.connected ? 'google-drive' : storageMode}
               onOpenUpload={() => setUploadOpen(true)}
               onViewDetails={(doc) => setSelectedDocId(doc.id)}
               onDownload={handleDownload}
               onEditOnline={handleEditOnline}
+              onRename={(doc) => setRenameDocId(doc.id)}
               onUpdateVersion={(doc) => setUpdateVersionDocId(doc.id)}
               onViewHistory={(doc) => setHistoryDocId(doc.id)}
               onMoveToBin={handleMoveToBin}
@@ -570,6 +1042,16 @@ export default function App() {
             <DriveSettingsView
               onBackendChange={handleRefreshStorageMode}
               onResetDemoDataRequest={() => setConfirmState({ kind: 'reset-demo' })}
+              driveAuth={driveAuth}
+              driveBusy={driveBusy}
+              isSyncingDrive={isSyncingDrive}
+              onConnectDrive={handleConnectDrive}
+              onDisconnectDrive={handleDisconnectDrive}
+              onSyncDrive={handleSyncDriveVault}
+              firebaseUserEmail={firebaseUserEmail}
+              firebaseAuthBusy={firebaseAuthBusy}
+              onSignInCloudSync={handleSignInCloudSync}
+              onSignOutCloudSync={handleSignOutCloudSync}
             />
           )}
         </main>
@@ -589,7 +1071,9 @@ export default function App() {
       <UploadModal
         open={uploadOpen}
         isUploading={isUploading}
-        storageModeLabel={storageModeLabel}
+        storageModeLabel={
+          driveAuth.connected ? 'Google Drive · My Document Vault' : storageModeLabel
+        }
         onClose={() => setUploadOpen(false)}
         onSubmit={handleUploadSubmit}
       />
@@ -601,9 +1085,31 @@ export default function App() {
         onClose={() => setSelectedDocId(null)}
         onDownload={handleDownload}
         onEditOnline={handleEditOnline}
+        onRename={(doc) => setRenameDocId(doc.id)}
         onUpdateVersion={(doc) => setUpdateVersionDocId(doc.id)}
         onViewHistory={(doc) => setHistoryDocId(doc.id)}
         onMoveToBin={handleMoveToBin}
+      />
+
+      {/* In-App Google Sheets / Docs / PDF Editor Modal */}
+      <DocumentEditorModal
+        open={Boolean(editorDoc?.driveFileId)}
+        fileId={editorDoc?.driveFileId ?? ''}
+        fileName={editorDoc?.displayName ?? ''}
+        fileType={editorDoc?.fileCategory ?? 'pdf'}
+        mimeType={editorDoc?.mimeType ?? 'application/pdf'}
+        webViewLink={editorDoc?.webViewLink}
+        onClose={handleCloseEditorModal}
+        onAuthExpired={handleDriveAuthExpired}
+        onNotify={showToast}
+      />
+
+      {/* Rename Modal */}
+      <RenameModal
+        document={renameDoc}
+        isRenaming={isRenaming}
+        onClose={() => setRenameDocId(null)}
+        onSubmit={handleRenameSubmit}
       />
 
       {/* Edit Online Info Modal (Local Preview Mode) */}
